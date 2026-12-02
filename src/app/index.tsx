@@ -14,33 +14,31 @@ import {
 import { supabase } from "@/lib/supabase";
 import ConnectPi from "@/components/connect-pi";
 
-// CHANGE THIS to your Raspberry Pi's actual Wi-Fi IP address.
-const API_URL = "http://10.0.0.198:8765/api/status";
-
 type TentStatus = {
   temperature: number | null;
   humidity: number | null;
   humidifier_on: boolean;
   fan_on: boolean;
-  low_humidity: number;
-  high_humidity: number;
-  fan_interval_seconds: number;
-  fan_runtime_seconds: number;
+  low_humidity: number | null;
+  high_humidity: number | null;
+  fan_interval_seconds: number | null;
+  fan_runtime_seconds: number | null;
   sensor_ok: boolean;
   last_sensor_success: string | null;
   updated_at: string | null;
-  error?: string;
 };
+
+type Tent = { id: string; name: string; species: string | null };
 
 const EMPTY_STATUS: TentStatus = {
   temperature: null,
   humidity: null,
   humidifier_on: false,
   fan_on: false,
-  low_humidity: 85,
-  high_humidity: 90,
-  fan_interval_seconds: 900,
-  fan_runtime_seconds: 120,
+  low_humidity: null,
+  high_humidity: null,
+  fan_interval_seconds: null,
+  fan_runtime_seconds: null,
   sensor_ok: false,
   last_sensor_success: null,
   updated_at: null,
@@ -139,6 +137,8 @@ function DeviceCard({
 
 export default function DashboardScreen() {
   const [status, setStatus] = useState<TentStatus>(EMPTY_STATUS);
+  const [tents, setTents] = useState<Tent[]>([]);
+  const [selectedTentId, setSelectedTentId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -146,39 +146,78 @@ export default function DashboardScreen() {
 
   const fetchStatus = useCallback(async () => {
     try {
-      const response = await fetch(API_URL);
+      // Fetch only tents owned by the signed-in user (enforced by Supabase RLS).
+      const { data: tentRows, error: tentError } = await supabase
+        .from("tents")
+        .select("id, name, species")
+        .order("created_at", { ascending: true });
 
-      if (!response.ok) {
-        throw new Error(`Pi API returned HTTP ${response.status}`);
+      if (tentError) throw tentError;
+
+      const availableTents = (tentRows ?? []) as Tent[];
+      setTents(availableTents);
+
+      if (availableTents.length === 0) {
+        setSelectedTentId(null);
+        setStatus(EMPTY_STATUS);
+        setLastContact(null);
+        setError("No grow tents are registered yet. Add a tent below to get started.");
+        return;
       }
 
-      const data: TentStatus = await response.json();
+      const activeTent =
+        availableTents.find((tent) => tent.id === selectedTentId) ??
+        availableTents[0];
+      if (activeTent.id !== selectedTentId) setSelectedTentId(activeTent.id);
 
-      if (data.error) {
-        throw new Error(data.error);
+      const { data: reading, error: readingError } = await supabase
+        .from("readings")
+        .select("temperature, humidity, humidifier_on, fan_on, sensor_ok, recorded_at")
+        .eq("tent_id", activeTent.id)
+        .order("recorded_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (readingError) throw readingError;
+      if (!reading) {
+        setStatus(EMPTY_STATUS);
+        setLastContact(null);
+        setError("Your tent is registered, but no cloud readings have arrived yet. Check the Raspberry Pi cloud uploader.");
+        return;
       }
 
-      setStatus(data);
-      setLastContact(new Date().toISOString());
-      setError(null);
+      const recordedAt = reading.recorded_at as string;
+      const readingAgeMs = Date.now() - new Date(recordedAt).getTime();
+      const isFresh = Number.isFinite(readingAgeMs) && readingAgeMs <= 120_000;
+      const sensorOk = Boolean(reading.sensor_ok) && isFresh;
+
+      setStatus({
+        temperature: reading.temperature == null ? null : Number(reading.temperature),
+        humidity: reading.humidity == null ? null : Number(reading.humidity),
+        humidifier_on: Boolean(reading.humidifier_on),
+        fan_on: Boolean(reading.fan_on),
+        low_humidity: null,
+        high_humidity: null,
+        fan_interval_seconds: null,
+        fan_runtime_seconds: null,
+        sensor_ok: sensorOk,
+        last_sensor_success: recordedAt,
+        updated_at: recordedAt,
+      });
+      setLastContact(recordedAt);
+      setError(isFresh ? null : "The last cloud reading is over two minutes old. Check that the Raspberry Pi and cloud uploader are online.");
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Could not connect to the Raspberry Pi."
-      );
+      setError(err instanceof Error ? err.message : "Could not load your cloud readings.");
+      setLastContact(null);
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [selectedTentId]);
 
   useEffect(() => {
-    fetchStatus();
-
-    // Refresh live readings every five seconds.
-    const interval = setInterval(fetchStatus, 5000);
-
+    void fetchStatus();
+    const interval = setInterval(() => void fetchStatus(), 10000);
     return () => clearInterval(interval);
   }, [fetchStatus]);
 
@@ -192,7 +231,7 @@ export default function DashboardScreen() {
     humidity === null ? 0 : Math.max(0, Math.min(100, humidity));
 
   const sensorConnected = !error && status.sensor_ok;
-  const piConnected = !error && lastContact !== null;
+  const piConnected = sensorConnected && lastContact !== null;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -239,7 +278,7 @@ export default function DashboardScreen() {
               ]}
             />
             <Text style={styles.connectionText}>
-              {piConnected ? "PI CONNECTED" : "PI OFFLINE"}
+              {piConnected ? "CLOUD LIVE" : "NO RECENT DATA"}
             </Text>
           </View>
         </View>
@@ -252,6 +291,25 @@ export default function DashboardScreen() {
             Your mushroom tent, monitored in real time.
           </Text>
         </View>
+
+        {/* Tent selector */}
+        {tents.length > 0 ? (
+          <View style={styles.tentSelector}>
+            <Text style={styles.selectorLabel}>YOUR GROW SPACES</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tentSelectorRow}>
+              {tents.map((tent) => (
+                <Pressable
+                  key={tent.id}
+                  onPress={() => setSelectedTentId(tent.id)}
+                  style={[styles.tentChip, selectedTentId === tent.id && styles.tentChipActive]}
+                >
+                  <Text style={[styles.tentChipName, selectedTentId === tent.id && styles.tentChipNameActive]}>{tent.name}</Text>
+                  {!!tent.species && <Text style={styles.tentChipSpecies}>{tent.species}</Text>}
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        ) : null}
 
         {/* Sensor status */}
         <View style={styles.sectionHeader}>
@@ -297,7 +355,7 @@ export default function DashboardScreen() {
             </View>
 
             <Text style={styles.targetRange}>
-              {status.low_humidity}–{status.high_humidity}%
+              {status.low_humidity === null || status.high_humidity === null ? "Not synced" : `${status.low_humidity}–${status.high_humidity}%`}
             </Text>
           </View>
 
@@ -359,9 +417,9 @@ export default function DashboardScreen() {
             detail={
               status.fan_on
                 ? "Ventilating tent"
-                : `Every ${Math.round(
-                    status.fan_interval_seconds / 60
-                  )} minutes`
+                : status.fan_interval_seconds === null
+                ? "Automatic ventilation"
+                : `Every ${Math.round(status.fan_interval_seconds / 60)} minutes`
             }
           />
         </View>
@@ -369,11 +427,10 @@ export default function DashboardScreen() {
         {/* Connection / errors */}
         {error ? (
           <View style={styles.errorCard}>
-            <Text style={styles.errorTitle}>Can't reach your Pi</Text>
+            <Text style={styles.errorTitle}>Cloud readings unavailable</Text>
             <Text style={styles.errorMessage}>{error}</Text>
             <Text style={styles.errorHint}>
-              Check that the Pi and your phone are on the same Wi-Fi,
-              the API is running, and API_URL contains the correct Pi IP.
+              Your phone does not need to be on the same Wi-Fi as the Pi. Check that the Pi has internet access and its Myco cloud uploader service is running.
             </Text>
           </View>
         ) : null}
@@ -384,15 +441,15 @@ export default function DashboardScreen() {
         <View style={styles.footer}>
           <Text style={styles.footerTitle}>GROWING, SIMPLIFIED.</Text>
           <Text style={styles.footerText}>
-            Last API contact: {formatTime(lastContact)}
+            Last cloud reading: {formatTime(lastContact)}
           </Text>
           <Text style={styles.footerText}>
-            Last sensor reading: {formatTime(status.last_sensor_success)}
+            Selected tent: {tents.find((tent) => tent.id === selectedTentId)?.name ?? "None"}
           </Text>
           <Pressable onPress={() => supabase.auth.signOut()} style={styles.signOutButton}>
             <Text style={styles.signOutText}>SIGN OUT</Text>
           </Pressable>
-          <Text style={styles.footerVersion}>MYCO · LOCAL TEST</Text>
+          <Text style={styles.footerVersion}>MYCO · CLOUD MONITORING</Text>
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -503,6 +560,14 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     marginTop: 13,
   },
+  tentSelector: { marginBottom: 24 },
+  selectorLabel: { color: "#8DD9A0", fontSize: 9, fontWeight: "800", letterSpacing: 1.8, marginBottom: 10 },
+  tentSelectorRow: { gap: 9, paddingRight: 8 },
+  tentChip: { backgroundColor: "#121C16", borderColor: "#294332", borderWidth: 1, borderRadius: 13, paddingHorizontal: 13, paddingVertical: 10, minWidth: 112 },
+  tentChipActive: { backgroundColor: "#1A3021", borderColor: "#8CE6A0" },
+  tentChipName: { color: "#A4B5A7", fontSize: 12, fontWeight: "700" },
+  tentChipNameActive: { color: "#CFF5D5" },
+  tentChipSpecies: { color: "#718477", fontSize: 9, marginTop: 4 },
   sectionHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
