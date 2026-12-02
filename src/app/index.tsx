@@ -172,7 +172,7 @@ export default function DashboardScreen() {
 
       const { data: reading, error: readingError } = await supabase
         .from("readings")
-        .select("temperature, humidity, humidifier_on, fan_on, sensor_ok, recorded_at")
+        .select("temperature, humidity, humidifier_on, fan_on, sensor_ok, low_humidity, high_humidity, fan_interval_seconds, fan_runtime_seconds, recorded_at")
         .eq("tent_id", activeTent.id)
         .order("recorded_at", { ascending: false })
         .limit(1)
@@ -196,10 +196,10 @@ export default function DashboardScreen() {
         humidity: reading.humidity == null ? null : Number(reading.humidity),
         humidifier_on: Boolean(reading.humidifier_on),
         fan_on: Boolean(reading.fan_on),
-        low_humidity: null,
-        high_humidity: null,
-        fan_interval_seconds: null,
-        fan_runtime_seconds: null,
+        low_humidity: reading.low_humidity == null ? null : Number(reading.low_humidity),
+        high_humidity: reading.high_humidity == null ? null : Number(reading.high_humidity),
+        fan_interval_seconds: reading.fan_interval_seconds == null ? null : Number(reading.fan_interval_seconds),
+        fan_runtime_seconds: reading.fan_runtime_seconds == null ? null : Number(reading.fan_runtime_seconds),
         sensor_ok: sensorOk,
         last_sensor_success: recordedAt,
         updated_at: recordedAt,
@@ -217,7 +217,7 @@ export default function DashboardScreen() {
 
   useEffect(() => {
     void fetchStatus();
-    const interval = setInterval(() => void fetchStatus(), 10000);
+    const interval = setInterval(() => void fetchStatus(), 5000);
     return () => clearInterval(interval);
   }, [fetchStatus]);
 
