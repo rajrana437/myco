@@ -60,6 +60,10 @@ def read_status(path: Path) -> dict:
         "humidifier_on": humidifier_on,
         "fan_on": fan_on,
         "sensor_ok": sensor_ok,
+        "low_humidity": float(status["low_humidity"]) if status.get("low_humidity") is not None else None,
+        "high_humidity": float(status["high_humidity"]) if status.get("high_humidity") is not None else None,
+        "fan_interval_seconds": int(status["fan_interval_seconds"]) if status.get("fan_interval_seconds") is not None else None,
+        "fan_runtime_seconds": int(status["fan_runtime_seconds"]) if status.get("fan_runtime_seconds") is not None else None,
         "recorded_at": recorded_at,
     }
 
@@ -98,7 +102,7 @@ def main() -> None:
             str(Path.home() / "mushroom-controller" / "status.json"),
         )
     ).expanduser()
-    interval = max(15, int(os.environ.get("MYCO_UPLOAD_INTERVAL_SECONDS", "30")))
+    interval = max(5, int(os.environ.get("MYCO_UPLOAD_INTERVAL_SECONDS", "10")))
 
     LOG.info("Myco cloud uploader starting")
     LOG.info("Reading local status from %s; upload interval %ss", status_path, interval)
