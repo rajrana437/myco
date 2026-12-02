@@ -102,7 +102,7 @@ def main() -> None:
             str(Path.home() / "mushroom-controller" / "status.json"),
         )
     ).expanduser()
-    interval = max(5, int(os.environ.get("MYCO_UPLOAD_INTERVAL_SECONDS", "10")))
+    interval = max(5, int(os.environ.get("MYCO_UPLOAD_INTERVAL_SECONDS", "5")))
 
     LOG.info("Myco cloud uploader starting")
     LOG.info("Reading local status from %s; upload interval %ss", status_path, interval)
