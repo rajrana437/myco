@@ -11,7 +11,9 @@ if (!supabaseUrl || !supabasePublishableKey) {
   console.warn("Supabase environment variables are missing. Add them to your local .env file.");
 }
 
-// SecureStore is used on native devices; AsyncStorage is used on web.
+// SecureStore is used on native devices; AsyncStorage is used in the browser.
+// During Expo Router's server-side export there is no window/localStorage, so
+// return an empty session instead of invoking the browser storage implementation.
 // Session storage contains user auth tokens only. Never put service-role keys here.
 // Store long sessions in small encrypted chunks to stay below platform-specific
 // SecureStore item-size limits (notably older iOS Keychain implementations).
@@ -64,9 +66,12 @@ const nativeStorage = {
 };
 
 const webStorage = {
-  getItem: (key: string) => AsyncStorage.getItem(key),
-  setItem: (key: string, value: string) => AsyncStorage.setItem(key, value),
-  removeItem: (key: string) => AsyncStorage.removeItem(key),
+  getItem: (key: string) =>
+    typeof window === "undefined" ? Promise.resolve(null) : AsyncStorage.getItem(key),
+  setItem: (key: string, value: string) =>
+    typeof window === "undefined" ? Promise.resolve() : AsyncStorage.setItem(key, value),
+  removeItem: (key: string) =>
+    typeof window === "undefined" ? Promise.resolve() : AsyncStorage.removeItem(key),
 };
 
 export const supabase = createClient(
